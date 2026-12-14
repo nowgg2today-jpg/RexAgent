@@ -47,6 +47,7 @@ class HandGestureEngine(
     private var smoothY = 0.5f
     private var smoothZ = 0f
     private var hasInitialized = false
+    private var lastHandSeenTime = 0L
 
     private var isPinching = false
     private var pinchStartTime = 0L
@@ -69,9 +70,9 @@ class HandGestureEngine(
                 .setBaseOptions(baseOptions)
                 .setRunningMode(RunningMode.LIVE_STREAM)
                 .setNumHands(1)
-                .setMinHandDetectionConfidence(0.5f)
-                .setMinHandPresenceConfidence(0.5f)
-                .setMinTrackingConfidence(0.5f)
+                .setMinHandDetectionConfidence(0.25f)
+                .setMinHandPresenceConfidence(0.25f)
+                .setMinTrackingConfidence(0.25f)
                 .setResultListener { result, _ -> processResult(result) }
                 .setErrorListener { err -> Log.e("RexAgent", "MediaPipe error: ${err.message}") }
                 .build()
@@ -90,15 +91,19 @@ class HandGestureEngine(
         }
 
         try {
-            val bitmap = imageProxy.toBitmap()
-            val matrix = Matrix().apply {
-                postRotate(imageProxy.imageInfo.rotationDegrees.toFloat())
-                // Mirror front camera horizontally so moving right moves cursor right
-                postScale(-1f, 1f, bitmap.width / 2f, bitmap.height / 2f)
+            val rawBitmap = imageProxy.toBitmap()
+            val argbBitmap = if (rawBitmap.config == Bitmap.Config.ARGB_8888) {
+                rawBitmap
+            } else {
+                rawBitmap.copy(Bitmap.Config.ARGB_8888, false)
             }
-            val rotated = Bitmap.createBitmap(
-                bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true
-            )
+            val rotation = imageProxy.imageInfo.rotationDegrees.toFloat()
+            val rotated = if (rotation != 0f) {
+                val matrix = Matrix().apply { postRotate(rotation) }
+                Bitmap.createBitmap(argbBitmap, 0, 0, argbBitmap.width, argbBitmap.height, matrix, true)
+            } else {
+                argbBitmap
+            }
             val mpImage = BitmapImageBuilder(rotated).build()
             currentLandmarker.detectAsync(mpImage, SystemClock.uptimeMillis())
         } catch (e: Exception) {
@@ -109,8 +114,24 @@ class HandGestureEngine(
     }
 
     private fun processResult(result: HandLandmarkerResult) {
+        val now = SystemClock.uptimeMillis()
         val landmarksList = result.landmarks()
         if (landmarksList.isEmpty()) {
+            // Keep cursor alive for 500ms if a few frames drop during fast motion
+            if (now - lastHandSeenTime < 500L && hasInitialized) {
+                onState(
+                    HandFrameState(
+                        normX = smoothX,
+                        normY = smoothY,
+                        normZ = smoothZ,
+                        tiltX = 0f,
+                        tiltY = 0f,
+                        gesture = GestureState.TRACKING,
+                        handDetected = true
+                    )
+                )
+                return
+            }
             isPinching = false
             peaceStartTime = 0L
             onState(
@@ -127,6 +148,7 @@ class HandGestureEngine(
             return
         }
 
+        lastHandSeenTime = now
         val lm = landmarksList[0]
         val wrist = lm[0]
         val thumbTip = lm[4]
@@ -139,12 +161,15 @@ class HandGestureEngine(
         val pinkyPip = lm[18]
         val pinkyTip = lm[20]
 
-        // Apply sensitivity scaling around center (0.5, 0.5) so user can reach edges easily
-        val rawX = ((indexTip.x() - 0.5f) * sensitivity + 0.5f).coerceIn(0.02f, 0.98f)
+        val mirroredIndexX = 1f - indexTip.x()
+        val mirroredThumbX = 1f - thumbTip.x()
+        val mirroredWristX = 1f - wrist.x()
+
+        val rawX = ((mirroredIndexX - 0.5f) * sensitivity + 0.5f).coerceIn(0.02f, 0.98f)
         val rawY = ((indexTip.y() - 0.5f) * sensitivity + 0.5f).coerceIn(0.02f, 0.98f)
         val rawZ = indexTip.z()
 
-        val alpha = 0.34f
+        val alpha = 0.36f
         if (!hasInitialized) {
             smoothX = rawX
             smoothY = rawY
@@ -156,17 +181,14 @@ class HandGestureEngine(
             smoothZ += alpha * (rawZ - smoothZ)
         }
 
-        // 3D tilt angles derived from hand geometry
         val tiltX = ((wrist.y() - indexMcp.y()) * 90f).coerceIn(-35f, 35f)
-        val tiltY = ((indexTip.x() - wrist.x()) * 90f).coerceIn(-35f, 35f)
+        val tiltY = ((mirroredIndexX - mirroredWristX) * 90f).coerceIn(-35f, 35f)
 
-        val now = SystemClock.uptimeMillis()
         val pinchDist = hypot(
-            (thumbTip.x() - indexTip.x()).toDouble(),
+            (mirroredThumbX - mirroredIndexX).toDouble(),
             (thumbTip.y() - indexTip.y()).toDouble()
         ).toFloat()
 
-        // Detect two-finger "Peace" sign for Back navigation
         val indexUp = indexTip.y() < indexMcp.y()
         val middleUp = middleTip.y() < middlePip.y()
         val ringDown = ringTip.y() > ringPip.y()
@@ -188,7 +210,7 @@ class HandGestureEngine(
             peaceStartTime = 0L
         }
 
-        if (pinchDist < 0.058f) {
+        if (pinchDist < 0.068f) {
             if (!isPinching) {
                 isPinching = true
                 pinchStartTime = now
@@ -201,11 +223,13 @@ class HandGestureEngine(
                     (smoothX - pinchStartX).toDouble(),
                     (smoothY - pinchStartY).toDouble()
                 ).toFloat()
-                if (dragDist > 0.12f && !swipeTriggeredThisPinch && now - lastActionTime > 350L) {
+                if (dragDist > 0.10f && !swipeTriggeredThisPinch && now - lastActionTime > 350L) {
                     swipeTriggeredThisPinch = true
                     lastActionTime = now
                     currentGesture = GestureState.SWIPE
-                    onSwipe(pinchStartX, pinchStartY, smoothX, smoothY)
+                    val endX = (pinchStartX + (smoothX - pinchStartX) * 2.8f).coerceIn(0.05f, 0.95f)
+                    val endY = (pinchStartY + (smoothY - pinchStartY) * 2.8f).coerceIn(0.05f, 0.95f)
+                    onSwipe(pinchStartX, pinchStartY, endX, endY)
                 } else {
                     currentGesture = GestureState.PINCH_HOLD
                 }

@@ -129,7 +129,7 @@ class RexOverlayService : LifecycleService() {
                 }
 
                 cameraProvider.unbindAll()
-                cameraProvider.bindToLifecycle(
+                val cam = cameraProvider.bindToLifecycle(
                     this,
                     CameraSelector.DEFAULT_FRONT_CAMERA,
                     imageAnalysis
