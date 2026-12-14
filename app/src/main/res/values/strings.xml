@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Rex Agent</string>
+    <string name="accessibility_service_label">Rex Agent Touchless Control</string>
+    <string name="accessibility_service_description">Allows Rex Agent to tap, swipe, and navigate any app on your phone using hand gestures.</string>
+</resources>
