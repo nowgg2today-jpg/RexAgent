@@ -1,17 +1,17 @@
 package com.rexizz.rexagent
 
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.Matrix
 import android.os.SystemClock
 import android.util.Log
 import androidx.camera.core.ImageProxy
 import com.google.mediapipe.framework.image.BitmapImageBuilder
 import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.core.Delegate
+import com.google.mediapipe.tasks.vision.core.ImageProcessingOptions
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarker
 import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarkerResult
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.hypot
 
 enum class GestureState {
@@ -42,6 +42,8 @@ class HandGestureEngine(
     private val onBack: () -> Unit
 ) {
     private var landmarker: HandLandmarker? = null
+    private val isBusy = AtomicBoolean(false)
+    private var lastAnalyzedMs = 0L
 
     private var smoothX = 0.5f
     private var smoothY = 0.5f
@@ -70,11 +72,17 @@ class HandGestureEngine(
                 .setBaseOptions(baseOptions)
                 .setRunningMode(RunningMode.LIVE_STREAM)
                 .setNumHands(1)
-                .setMinHandDetectionConfidence(0.25f)
-                .setMinHandPresenceConfidence(0.25f)
-                .setMinTrackingConfidence(0.25f)
-                .setResultListener { result, _ -> processResult(result) }
-                .setErrorListener { err -> Log.e("RexAgent", "MediaPipe error: ${err.message}") }
+                .setMinHandDetectionConfidence(0.28f)
+                .setMinHandPresenceConfidence(0.28f)
+                .setMinTrackingConfidence(0.28f)
+                .setResultListener { result, _ ->
+                    isBusy.set(false)
+                    processResult(result)
+                }
+                .setErrorListener { err ->
+                    isBusy.set(false)
+                    Log.e("RexAgent", "MediaPipe error: ${err.message}")
+                }
                 .build()
 
             landmarker = HandLandmarker.createFromOptions(context, options)
@@ -85,28 +93,22 @@ class HandGestureEngine(
 
     fun analyzeImage(imageProxy: ImageProxy) {
         val currentLandmarker = landmarker
-        if (currentLandmarker == null) {
+        val now = SystemClock.uptimeMillis()
+        if (currentLandmarker == null || now - lastAnalyzedMs < 48L || !isBusy.compareAndSet(false, true)) {
             imageProxy.close()
             return
         }
+        lastAnalyzedMs = now
 
         try {
-            val rawBitmap = imageProxy.toBitmap()
-            val argbBitmap = if (rawBitmap.config == Bitmap.Config.ARGB_8888) {
-                rawBitmap
-            } else {
-                rawBitmap.copy(Bitmap.Config.ARGB_8888, false)
-            }
-            val rotation = imageProxy.imageInfo.rotationDegrees.toFloat()
-            val rotated = if (rotation != 0f) {
-                val matrix = Matrix().apply { postRotate(rotation) }
-                Bitmap.createBitmap(argbBitmap, 0, 0, argbBitmap.width, argbBitmap.height, matrix, true)
-            } else {
-                argbBitmap
-            }
-            val mpImage = BitmapImageBuilder(rotated).build()
-            currentLandmarker.detectAsync(mpImage, SystemClock.uptimeMillis())
+            val bitmap = imageProxy.toBitmap()
+            val mpImage = BitmapImageBuilder(bitmap).build()
+            val imgOpts = ImageProcessingOptions.builder()
+                .setRotationDegrees(imageProxy.imageInfo.rotationDegrees)
+                .build()
+            currentLandmarker.detectAsync(mpImage, imgOpts, now)
         } catch (e: Exception) {
+            isBusy.set(false)
             Log.e("RexAgent", "Frame analysis error", e)
         } finally {
             imageProxy.close()
@@ -117,40 +119,17 @@ class HandGestureEngine(
         val now = SystemClock.uptimeMillis()
         val landmarksList = result.landmarks()
         if (landmarksList.isEmpty()) {
-            // Keep cursor alive for 500ms if a few frames drop during fast motion
-            if (now - lastHandSeenTime < 500L && hasInitialized) {
-                onState(
-                    HandFrameState(
-                        normX = smoothX,
-                        normY = smoothY,
-                        normZ = smoothZ,
-                        tiltX = 0f,
-                        tiltY = 0f,
-                        gesture = GestureState.TRACKING,
-                        handDetected = true
-                    )
-                )
+            if (now - lastHandSeenTime < 450L && hasInitialized) {
                 return
             }
             isPinching = false
             peaceStartTime = 0L
-            onState(
-                HandFrameState(
-                    normX = smoothX,
-                    normY = smoothY,
-                    normZ = smoothZ,
-                    tiltX = 0f,
-                    tiltY = 0f,
-                    gesture = GestureState.SEARCHING,
-                    handDetected = false
-                )
-            )
+            onState(HandFrameState(smoothX, smoothY, smoothZ, 0f, 0f, GestureState.SEARCHING, false))
             return
         }
 
         lastHandSeenTime = now
         val lm = landmarksList[0]
-        val wrist = lm[0]
         val thumbTip = lm[4]
         val indexMcp = lm[5]
         val indexTip = lm[8]
@@ -163,13 +142,12 @@ class HandGestureEngine(
 
         val mirroredIndexX = 1f - indexTip.x()
         val mirroredThumbX = 1f - thumbTip.x()
-        val mirroredWristX = 1f - wrist.x()
 
         val rawX = ((mirroredIndexX - 0.5f) * sensitivity + 0.5f).coerceIn(0.02f, 0.98f)
         val rawY = ((indexTip.y() - 0.5f) * sensitivity + 0.5f).coerceIn(0.02f, 0.98f)
         val rawZ = indexTip.z()
 
-        val alpha = 0.36f
+        val alpha = 0.38f
         if (!hasInitialized) {
             smoothX = rawX
             smoothY = rawY
@@ -180,9 +158,6 @@ class HandGestureEngine(
             smoothY += alpha * (rawY - smoothY)
             smoothZ += alpha * (rawZ - smoothZ)
         }
-
-        val tiltX = ((wrist.y() - indexMcp.y()) * 90f).coerceIn(-35f, 35f)
-        val tiltY = ((mirroredIndexX - mirroredWristX) * 90f).coerceIn(-35f, 35f)
 
         val pinchDist = hypot(
             (mirroredThumbX - mirroredIndexX).toDouble(),
@@ -246,17 +221,7 @@ class HandGestureEngine(
             }
         }
 
-        onState(
-            HandFrameState(
-                normX = smoothX,
-                normY = smoothY,
-                normZ = smoothZ,
-                tiltX = tiltX,
-                tiltY = tiltY,
-                gesture = currentGesture,
-                handDetected = true
-            )
-        )
+        onState(HandFrameState(smoothX, smoothY, smoothZ, 0f, 0f, currentGesture, true))
     }
 
     fun close() {

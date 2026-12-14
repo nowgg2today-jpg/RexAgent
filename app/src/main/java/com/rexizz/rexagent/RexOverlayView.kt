@@ -1,26 +1,17 @@
 package com.rexizz.rexagent
 
 import android.content.Context
-import android.graphics.Camera
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Matrix
 import android.graphics.Paint
-import android.graphics.RadialGradient
 import android.graphics.RectF
-import android.graphics.Shader
 import android.os.SystemClock
 import android.view.View
-import kotlin.math.max
-import kotlin.math.min
 
 class RexOverlayView(context: Context) : View(context) {
 
     private var cursorX = 540f
     private var cursorY = 960f
-    private var cursorZ = 0f
-    private var tiltX = 0f
-    private var tiltY = 0f
     private var gestureState = GestureState.SEARCHING
     private var handDetected = false
 
@@ -29,18 +20,15 @@ class RexOverlayView(context: Context) : View(context) {
     private var rippleY = 0f
     private var rippleColor = Color.parseColor("#00FF9D")
 
-    private var spinAngle = 0f
-    private val camera3D = Camera()
-    private val matrix3D = Matrix()
+    private val pillRect = RectF()
 
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 6f
+        strokeWidth = 5f
     }
 
-    private val dashRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 3f
+    private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
     }
 
     private val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -49,11 +37,11 @@ class RexOverlayView(context: Context) : View(context) {
 
     private val ripplePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 5f
+        strokeWidth = 4.5f
     }
 
     private val hudBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(190, 10, 16, 28)
+        color = Color.argb(185, 10, 16, 28)
         style = Paint.Style.FILL
     }
 
@@ -64,16 +52,13 @@ class RexOverlayView(context: Context) : View(context) {
 
     private val hudTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
-        textSize = 32f
+        textSize = 30f
         isFakeBoldText = true
     }
 
     fun updateHandState(state: HandFrameState, screenW: Int, screenH: Int) {
         cursorX = state.normX * screenW
         cursorY = state.normY * screenH
-        cursorZ = state.normZ
-        tiltX = state.tiltX
-        tiltY = state.tiltY
         gestureState = state.gesture
         handDetected = state.handDetected
 
@@ -88,7 +73,7 @@ class RexOverlayView(context: Context) : View(context) {
                 else -> Color.parseColor("#00E5FF")
             }
         }
-        postInvalidateOnAnimation()
+        postInvalidate()
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -103,7 +88,6 @@ class RexOverlayView(context: Context) : View(context) {
             GestureState.BACK -> Color.parseColor("#FF4081")
         }
 
-        // Top-center compact status pill
         val label = when (gestureState) {
             GestureState.SEARCHING -> "REX • SHOW HAND"
             GestureState.TRACKING -> "REX • TRACKING"
@@ -113,75 +97,35 @@ class RexOverlayView(context: Context) : View(context) {
             GestureState.BACK -> "REX • BACK!"
         }
         val textW = hudTextPaint.measureText(label)
-        val pillW = textW + 56f
-        val pillH = 64f
+        val pillW = textW + 52f
         val pillLeft = (width - pillW) / 2f
-        val pillTop = 100f
-        val pillRect = RectF(pillLeft, pillTop, pillLeft + pillW, pillTop + pillH)
+        pillRect.set(pillLeft, 96f, pillLeft + pillW, 156f)
         hudBorderPaint.color = accentColor
-        canvas.drawRoundRect(pillRect, 32f, 32f, hudBgPaint)
-        canvas.drawRoundRect(pillRect, 32f, 32f, hudBorderPaint)
-        canvas.drawText(label, pillLeft + 28f, pillTop + 43f, hudTextPaint)
+        canvas.drawRoundRect(pillRect, 30f, 30f, hudBgPaint)
+        canvas.drawRoundRect(pillRect, 30f, 30f, hudBorderPaint)
+        canvas.drawText(label, pillLeft + 26f, 137f, hudTextPaint)
 
-        // Draw expanding shockwave ripple on action
         val now = SystemClock.uptimeMillis()
         val rippleElapsed = now - rippleStartTime
-        if (rippleStartTime > 0L && rippleElapsed in 0..420) {
-            val progress = rippleElapsed / 420f
+        if (rippleStartTime > 0L && rippleElapsed in 0..380) {
+            val progress = rippleElapsed / 380f
             ripplePaint.color = rippleColor
-            ripplePaint.alpha = ((1f - progress) * 230).toInt()
-            canvas.drawCircle(rippleX, rippleY, 34f + progress * 90f, ripplePaint)
+            ripplePaint.alpha = ((1f - progress) * 220).toInt()
+            canvas.drawCircle(rippleX, rippleY, 30f + progress * 80f, ripplePaint)
+            postInvalidateOnAnimation()
         }
 
         if (!handDetected) return
 
-        // 3D depth scale from z-coordinate
-        val depthScale = (1f - cursorZ * 2.5f).coerceIn(0.75f, 1.35f)
-        val outerRadius = 42f * depthScale
-        val innerRadius = 16f * depthScale
+        haloPaint.color = accentColor
+        haloPaint.alpha = 55
+        canvas.drawCircle(cursorX, cursorY, 34f, haloPaint)
 
-        spinAngle = (spinAngle + 2.4f) % 360f
-
-        // Apply real 3D perspective tilt around cursor center
-        canvas.save()
-        camera3D.save()
-        camera3D.rotateX(tiltX)
-        camera3D.rotateY(tiltY)
-        camera3D.getMatrix(matrix3D)
-        camera3D.restore()
-
-        matrix3D.preTranslate(-cursorX, -cursorY)
-        matrix3D.postTranslate(cursorX, cursorY)
-        canvas.concat(matrix3D)
-
-        // Outer 3D gyro ring
         ringPaint.color = accentColor
-        ringPaint.alpha = 220
-        val ringRect = RectF(
-            cursorX - outerRadius,
-            cursorY - outerRadius,
-            cursorX + outerRadius,
-            cursorY + outerRadius
-        )
-        canvas.drawArc(ringRect, spinAngle, 120f, false, ringPaint)
-        canvas.drawArc(ringRect, spinAngle + 180f, 120f, false, ringPaint)
+        ringPaint.alpha = 230
+        canvas.drawCircle(cursorX, cursorY, 26f, ringPaint)
 
-        // Inner orbital ring
-        dashRingPaint.color = Color.WHITE
-        dashRingPaint.alpha = 150
-        canvas.drawCircle(cursorX, cursorY, outerRadius * 0.72f, dashRingPaint)
-
-        // 3D shaded glowing core orb
-        corePaint.shader = RadialGradient(
-            cursorX - innerRadius * 0.3f,
-            cursorY - innerRadius * 0.3f,
-            max(8f, innerRadius * 1.4f),
-            intArrayOf(Color.WHITE, accentColor, Color.argb(40, 0, 229, 255)),
-            floatArrayOf(0f, 0.55f, 1f),
-            Shader.TileMode.CLAMP
-        )
-        canvas.drawCircle(cursorX, cursorY, innerRadius, corePaint)
-
-        canvas.restore()
+        corePaint.color = accentColor
+        canvas.drawCircle(cursorX, cursorY, 10f, corePaint)
     }
 }
