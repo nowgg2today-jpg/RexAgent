@@ -57,7 +57,7 @@ class MainActivity : AppCompatActivity() {
         val title = TextView(this).apply {
             text = "REX AGENT"
             textSize = 30f
-            isFakeBoldText = true
+            setTypeface(null, android.graphics.Typeface.BOLD)
             setTextColor(Color.parseColor("#00E5FF"))
         }
 
@@ -137,7 +137,7 @@ class MainActivity : AppCompatActivity() {
         launchBtn = Button(this).apply {
             text = "START REX AGENT"
             textSize = 16f
-            isFakeBoldText = true
+            setTypeface(null, android.graphics.Typeface.BOLD)
             setTextColor(Color.parseColor("#04131C"))
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#00E5FF"))
@@ -169,7 +169,7 @@ class MainActivity : AppCompatActivity() {
         val guideTitle = TextView(this).apply {
             text = "GESTURE CONTROLS"
             textSize = 14f
-            isFakeBoldText = true
+            setTypeface(null, android.graphics.Typeface.BOLD)
             setTextColor(Color.parseColor("#00FF9D"))
             setPadding(0, 0, 0, 14)
         }
@@ -220,7 +220,7 @@ class MainActivity : AppCompatActivity() {
         val title = TextView(this).apply {
             text = titleText
             textSize = 15f
-            isFakeBoldText = true
+            setTypeface(null, android.graphics.Typeface.BOLD)
             setTextColor(Color.WHITE)
         }
         val desc = TextView(this).apply {
@@ -235,7 +235,7 @@ class MainActivity : AppCompatActivity() {
         val status = TextView(this).apply {
             text = "REQUIRED"
             textSize = 12f
-            isFakeBoldText = true
+            setTypeface(null, android.graphics.Typeface.BOLD)
             setTextColor(Color.parseColor("#FFB300"))
         }
 
